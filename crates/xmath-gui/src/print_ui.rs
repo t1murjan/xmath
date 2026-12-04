@@ -67,10 +67,10 @@ impl App {
     pub(super) fn export_pdf_to(&mut self, p: PathBuf) {
         let p = if p.extension().is_none() { p.with_extension("pdf") } else { p };
         let bytes = self.pdf_bytes();
-        self.doc.status = match std::fs::write(&p, bytes) {
-            Ok(()) => format!("PDF сохранён: {}", p.display()),
-            Err(e) => format!("Не удалось сохранить PDF: {e}"),
-        };
+        match std::fs::write(&p, bytes) {
+            Ok(()) => self.doc.status = format!("PDF сохранён: {}", p.display()),
+            Err(error) => self.show_file_error("Не удалось сохранить PDF", &p, &error, true),
+        }
     }
 
     /// Writes the worksheet as a Mathcad 15 file: plots as Mathcad plot items with the pictures the
@@ -98,7 +98,7 @@ impl App {
                     }
                 }
             }
-            Err(e) => self.doc.status = format!("Ошибка сохранения: {e}"),
+            Err(error) => self.show_file_error("Не удалось сохранить лист", p, &error, true),
         }
     }
 
@@ -107,8 +107,8 @@ impl App {
     fn print_now(&mut self) {
         let bytes = self.pdf_bytes();
         let file = std::env::temp_dir().join(format!("xmath-print-{}.pdf", std::process::id()));
-        if let Err(e) = std::fs::write(&file, bytes) {
-            self.doc.status = format!("Не удалось подготовить печать: {e}");
+        if let Err(error) = std::fs::write(&file, bytes) {
+            self.show_file_error("Не удалось подготовить печать", &file, &error, true);
             return;
         }
         use std::process::Command;
@@ -123,24 +123,27 @@ impl App {
                 Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
                 Err(e) => e.to_string(),
             };
-            self.doc.status = match Command::new("xdg-open").arg(&file).spawn() {
-                Ok(_) => format!("lp недоступен ({why}); PDF открыт в программе просмотра: {}", file.display()),
-                Err(e) => format!("Не удалось напечатать ({why}; xdg-open: {e}). PDF: {}", file.display()),
-            };
+            match Command::new("xdg-open").arg(&file).spawn() {
+                Ok(_) => self.doc.status = format!("PDF открыт в программе просмотра. Распечатайте его оттуда: {}", file.display()),
+                Err(error) => self.show_document_error(
+                    "Не удалось напечатать лист",
+                    "Проверьте, настроен ли принтер. Можно сохранить лист как PDF и распечатать его из программы просмотра.",
+                    format!("lp: {why}\nxdg-open: {error}"),
+                ),
+            }
         }
         #[cfg(target_os = "macos")]
-        {
-            self.doc.status = match Command::new("open").arg(&file).spawn() {
-                Ok(_) => "PDF открыт в программе просмотра: распечатайте его оттуда".into(),
-                Err(e) => format!("Не удалось открыть PDF: {e}"),
-            };
-        }
+        let viewer = Command::new("open").arg(&file).spawn();
         #[cfg(windows)]
-        {
-            self.doc.status = match Command::new("cmd").args(["/C", "start", ""]).arg(&file).spawn() {
-                Ok(_) => "PDF открыт в программе просмотра: распечатайте его оттуда".into(),
-                Err(e) => format!("Не удалось открыть PDF: {e}"),
-            };
+        let viewer = Command::new("cmd").args(["/C", "start", ""]).arg(&file).spawn();
+        #[cfg(any(target_os = "macos", windows))]
+        match viewer {
+            Ok(_) => self.doc.status = "PDF открыт в программе просмотра. Распечатайте его оттуда.".into(),
+            Err(error) => self.show_document_error(
+                "Не удалось открыть PDF для печати",
+                "Проверьте, назначена ли программа для открытия PDF. Можно сохранить лист как PDF и открыть его вручную.",
+                error.to_string(),
+            ),
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {

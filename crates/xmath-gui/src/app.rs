@@ -20,6 +20,8 @@ use xmath_core::{
     UnitSystem, Worksheet,
 };
 
+#[path = "error_dialog.rs"]
+mod error_dialog;
 #[path = "inplace.rs"]
 mod inplace;
 #[path = "matrixdlg.rs"]
@@ -33,6 +35,7 @@ mod structural;
 #[path = "workspace.rs"]
 mod workspace;
 
+use error_dialog::{ErrorDialog, ReportFormat};
 use workspace::{DocumentId, SplitAxis};
 
 const GRID: f32 = 8.0;
@@ -158,6 +161,7 @@ enum DlgKind {
     Pdf,
     /// The file of a reference region.
     Reference,
+    ErrorReport(ReportFormat),
 }
 
 /// A native file dialog running on a background thread.
@@ -203,6 +207,7 @@ pub struct App {
 
     file_job: Option<FileJob>,
     path_dlg: Option<PathDlg>,
+    error_dlg: Option<ErrorDialog>,
     /// Context help of the hovered toolbar/palette button (shown in the status bar).
     hint: String,
     /// «Правка → Редактировать как текст».
@@ -253,6 +258,7 @@ impl App {
             allow_close: false,
             file_job: None,
             path_dlg: None,
+            error_dlg: None,
             hint: String::new(),
             text_mode: false,
             title: String::new(),
@@ -428,17 +434,21 @@ impl App {
             self.show_document(ctx, id);
             return;
         }
-        let result: Result<(Worksheet, Vec<String>), String> = std::fs::read_to_string(p)
-            .map_err(|e| e.to_string())
-            .and_then(|s| {
-                if ext == "xmcd" || s.trim_start().starts_with("<?xml") {
-                    crate::import::xmcd(&s)
-                } else if s.trim_start().starts_with('{') {
-                    Worksheet::from_json(&s).map(|w| (w, vec![]))
-                } else {
-                    Ok((Worksheet::from_lines(&s), vec![]))
-                }
-            });
+        let src = match std::fs::read_to_string(p) {
+            Ok(src) => src,
+            Err(error) => {
+                self.show_file_error("Не удалось открыть файл", p, &error, false);
+                return;
+            }
+        };
+        let head = src.trim_start_matches('\u{feff}').trim_start();
+        let result = if ext == "xmcd" || head.starts_with("<?xml") {
+            crate::import::xmcd(head)
+        } else if ext == "xmath" || head.starts_with('{') {
+            Worksheet::from_json(head).map(|w| (w, vec![]))
+        } else {
+            Ok((Worksheet::from_lines(&src), vec![]))
+        };
         match result {
             Ok((ws, warnings)) => {
                 self.open_loaded_document(ctx, ws, path);
@@ -449,7 +459,11 @@ impl App {
                 };
                 self.doc.import_log = warnings;
             }
-            Err(e) => self.doc.status = format!("Не удалось открыть {}: {e}", p.display()),
+            Err(error) => self.show_file_problem(
+                "Не удалось прочитать лист", p,
+                "Проверьте, что файл целиком скопирован и имеет правильный формат. Попробуйте открыть исходную копию.",
+                error,
+            ),
         }
     }
 
@@ -475,7 +489,11 @@ impl App {
             }
         };
         if self.document_for_path(&p).is_some_and(|id| id != self.doc.id) {
-            self.doc.status = format!("Файл уже открыт в другом листе: {}", p.display());
+            self.show_file_problem(
+                "Не удалось сохранить лист", &p,
+                "Этот файл открыт в другой вкладке. Сохраните текущий лист под другим именем.",
+                "Путь уже используется другим открытым листом.".into(),
+            );
             return;
         }
         if ext == "xmath" {
@@ -485,7 +503,7 @@ impl App {
                     self.doc.path = Some(p);
                     self.doc.modified = false;
                 }
-                Err(e) => self.doc.status = format!("Ошибка сохранения: {e}"),
+                Err(error) => self.show_file_error("Не удалось сохранить лист", &p, &error, true),
             }
             return;
         }
@@ -530,7 +548,11 @@ impl App {
         let name = self.doc_name().replace(':', "");
         // the dialog (Save As, or the first save of a new document) offers Mathcad 15 files first;
         // Ctrl+S on an existing document does not ask and keeps the type of its file
-        let name = file_stem_of(&name) + if kind == DlgKind::Pdf { ".pdf" } else { ".xmcd" };
+        let name = match kind {
+            DlgKind::ErrorReport(format) => format.file_name(),
+            DlgKind::Pdf => file_stem_of(&name) + ".pdf",
+            _ => file_stem_of(&name) + ".xmcd",
+        };
         let (tx, rx) = mpsc::channel();
         let run = move || native_dialog(kind, &name);
         #[cfg(target_os = "linux")]
@@ -571,6 +593,7 @@ impl App {
                 (Some(p), DlgKind::Save) => p.with_extension("xmcd").display().to_string(),
                 (None, DlgKind::Save) => std::env::current_dir().unwrap_or_default().join(file_stem_of(&self.doc_name().replace(':', "")) + ".xmcd").display().to_string(),
                 (_, DlgKind::Pdf) => std::env::current_dir().unwrap_or_default().join(file_stem_of(&self.doc_name().replace(':', "")) + ".pdf").display().to_string(),
+                (_, DlgKind::ErrorReport(format)) => std::env::current_dir().unwrap_or_default().join(format.file_name()).display().to_string(),
                 _ => String::new(),
             };
             self.path_dlg = Some(PathDlg { kind: job.kind, text, then: job.then });
@@ -593,6 +616,7 @@ impl App {
             }
             DlgKind::Pdf => self.export_pdf_to(p),
             DlgKind::Reference => self.reference_chosen(p),
+            DlgKind::ErrorReport(format) => self.save_error_report(p, format),
         }
     }
 
@@ -1036,6 +1060,7 @@ impl App {
             || self.dlg_plot.is_some()
             || self.dlg_plot3d.is_some()
             || self.dlg_options.is_some()
+            || self.error_dlg.is_some()
             || self.path_dlg.is_some()
             || self.print.any_open()
             || self.file_job.is_some()
@@ -1441,6 +1466,10 @@ fn native_dialog(kind: DlgKind, name: &str) -> Option<PathBuf> {
             .set_file_name(name)
             .save_file(),
         DlgKind::Pdf => rfd::FileDialog::new().add_filter("PDF (*.pdf)", &["pdf"]).set_file_name(name).save_file(),
+        DlgKind::ErrorReport(format) => rfd::FileDialog::new()
+            .add_filter(format.label(), &[format.extension()])
+            .set_file_name(name)
+            .save_file(),
         DlgKind::Reference => rfd::FileDialog::new()
             .add_filter("Рабочие листы (*.xmath, *.xmcd)", &["xmath", "xmcd"])
             .pick_file(),
@@ -2487,6 +2516,9 @@ impl App {
                             painter.text(Pos2::new(plot_rect.left(), bottom), Align2::LEFT_TOP, e, FontId::proportional(fs * 0.85), RED);
                             bottom += fs * 1.2;
                         }
+                        if !data.errors.is_empty() {
+                            error = Some(data.errors.join("\n"));
+                        }
                         region_rect = region_rect.union(Rect::from_min_max(pos, Pos2::new(plot_rect.right() + m.right, bottom)));
                         // move / select
                         let resp = ui.interact(region_rect, self.region_ui_id(("region", id)), Sense::click_and_drag());
@@ -2600,6 +2632,7 @@ impl App {
                         if let Some(e) = &data.error {
                             painter.text(Pos2::new(plot_rect.left(), bottom), Align2::LEFT_TOP, e, FontId::proportional(fs * 0.85), RED);
                             bottom += fs * 1.2;
+                            error = Some(e.clone());
                         }
                         region_rect = Rect::from_min_max(pos, Pos2::new(plot_rect.right(), bottom));
                         if !editing {
@@ -2694,22 +2727,19 @@ impl App {
                             self.open_reference_dialog(Some(id), href);
                         }
                     }
-                    if resp.hovered() {
-                        if let Some(e) = &error {
-                            resp.on_hover_text(RichText::new(e).color(RED));
-                        }
-                    }
                 }
 
-                if let Some(e) = &error {
-                    if editing || selected {
-                        // Mathcad shows the message in a pale yellow tooltip next to the region
-                        let g = painter.layout_no_wrap(e.clone(), FontId::proportional(fs * 0.9), RED);
-                        let at = region_rect.left_bottom() + Vec2::new(0.0, if editing { 4.0 } else { 6.0 });
-                        let box_r = Rect::from_min_size(at, g.size() + Vec2::new(8.0, 4.0));
-                        painter.rect_filled(box_r, 0.0, Color32::from_rgb(255, 255, 225));
-                        painter.rect_stroke(box_r, 0.0, Stroke::new(1.0_f32, Color32::BLACK), egui::StrokeKind::Inside);
-                        painter.galley(box_r.min + Vec2::new(4.0, 2.0), g, RED);
+                if error.is_none() && !matches!(&region.kind, RegionKind::Math { .. }) {
+                    error = self.doc.outputs.get(&id).and_then(RegionOutput::error);
+                }
+                if let Some(message) = error.filter(|_| !matches!(&region.kind, RegionKind::Math { source } if source.trim().is_empty())) {
+                    let button_rect = Rect::from_min_size(region_rect.right_top() + Vec2::new(6.0, 0.0), Vec2::new(56.0, 20.0));
+                    let button = egui::Button::new(RichText::new("Ошибка").color(RED))
+                        .fill(Color32::from_rgb(255, 245, 220));
+                    if ui.put(button_rect, button).on_hover_text("Показать причину ошибки").clicked() {
+                        clicked_region = true;
+                        self.finish_edit(false);
+                        self.show_region_error(&region, message);
                     }
                 }
                 if selected && !editing {
@@ -3136,10 +3166,12 @@ impl App {
                 DlgKind::Open | DlgKind::Reference => "Открыть файл",
                 DlgKind::Pdf => "Экспорт в PDF",
                 DlgKind::Save => "Сохранить как",
+                DlgKind::ErrorReport(_) => "Сохранить отчёт об ошибке",
             };
             egui::Window::new(title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
                 ui.label("Системный диалог недоступен. Введите путь к файлу:");
-                let r = ui.add(TextEdit::singleline(&mut d.text).desired_width(460.0));
+                let width = (ctx.screen_rect().width() - 48.0).clamp(160.0, 460.0);
+                let r = ui.add(TextEdit::singleline(&mut d.text).desired_width(width));
                 if !r.has_focus() && !r.lost_focus() {
                     r.request_focus();
                 }
@@ -3469,6 +3501,7 @@ const HELP: &str = "\
   Insert  оператор слева/справа от операнда;  Ctrl+Z / Ctrl+Y  отмена шагов ввода
   Ctrl+C / Ctrl+V  копировать / вставить подвыражение как текст
   F2 (Правка → Редактировать как текст)  ввод строкой — для строк \"\" и программ { }
+  Кнопка «Ошибка» рядом с областью открывает пояснение и сохранение отчёта в TXT или Markdown.
 
 Клавиши
   \\  корень   |  модуль   ?  производная   &  интеграл   $  сумма   #  произведение
@@ -3542,6 +3575,7 @@ impl eframe::App for App {
         self.dialogs(ctx);
         self.plot_dialogs(ctx);
         self.print_windows(ctx);
+        self.error_window(ctx);
 
         if let Some(command) = matrix_command {
             self.apply_matrix_dialog(ctx, command);

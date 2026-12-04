@@ -873,6 +873,8 @@ mod tests {
         app.save_to(first.clone());
         assert!(app.doc.modified);
         assert_eq!(std::fs::read_to_string(&first).unwrap(), first_on_disk);
+        assert!(app.error_dlg.is_some());
+        app.error_dlg = None;
         app.run(&ctx, Action::Save);
         assert_eq!(
             std::fs::read_to_string(&second).unwrap(),
@@ -894,6 +896,68 @@ mod tests {
         assert_eq!(app.confirm, Some(Action::Exit));
         assert!(!app.allow_close);
 
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn worksheet_error_button_opens_a_report_and_saves_both_formats() {
+        let ctx = Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, None, false);
+        app.palettes.clear();
+        app.doc.ws = Worksheet::from_lines("1/0 =");
+        app.doc.outputs = xmath_core::evaluate_worksheet(&app.doc.ws);
+        tick(&mut app, &ctx, Vec::new());
+
+        let id = app.doc.ws.regions[0].id;
+        let at = app.doc.view_min - app.doc.scroll_off
+            + app.doc.rects[&id].right_top().to_vec2() * app.doc.zoom
+            + Vec2::new(30.0, 10.0);
+        tick(&mut app, &ctx, pointer(at, true));
+        tick(&mut app, &ctx, pointer(at, false));
+        assert!(app.error_dlg.is_some());
+        assert!(app.doc.editing.is_none());
+
+        let dir = std::env::temp_dir().join(format!("xmath-error-report-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        app.file_chosen(
+            &ctx, DlgKind::ErrorReport(ReportFormat::Text), dir.join("report"), None,
+        );
+
+        let (tx, rx) = mpsc::channel();
+        tx.send(Err(())).unwrap();
+        app.file_job = Some(FileJob {
+            kind: DlgKind::ErrorReport(ReportFormat::Markdown),
+            rx,
+            started: Instant::now(),
+            then: None,
+        });
+        app.poll_dialog(&ctx);
+        let fallback = app.path_dlg.take().unwrap();
+        assert!(fallback.text.ends_with("xmath-error.md"));
+        app.file_chosen(&ctx, fallback.kind, dir.join("report.md"), fallback.then);
+        let txt = std::fs::read_to_string(dir.join("report.txt")).unwrap();
+        let md = std::fs::read_to_string(dir.join("report.md")).unwrap();
+        for report in [&txt, &md] {
+            assert!(report.contains("Знаменатель оказался равен нулю"));
+            assert!(report.contains("Деление на ноль"));
+            assert!(report.contains("1/0 ="));
+        }
+        assert!(md.starts_with("# Отчёт об ошибке xmath"));
+        assert!(md.contains("\n    1/0 ="));
+
+        let missing = dir.join("missing.xmcd");
+        app.load(&ctx, &missing);
+        app.file_chosen(
+            &ctx, DlgKind::ErrorReport(ReportFormat::Text), dir.join("report.txt"), None,
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("report.txt")).unwrap(), txt);
+        app.file_chosen(
+            &ctx, DlgKind::ErrorReport(ReportFormat::Text), dir.join("opening.txt"), None,
+        );
+        let opening = std::fs::read_to_string(dir.join("opening.txt")).unwrap();
+        assert!(opening.contains("Файл не найден. Проверьте его имя"));
+        assert!(opening.contains("missing.xmcd"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
