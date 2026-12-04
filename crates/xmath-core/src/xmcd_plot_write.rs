@@ -72,6 +72,7 @@ pub struct PlotSpec {
 }
 
 enum N {
+    Unsupported(String),
     /// Identifier, or a number when `num` is set.
     Leaf { text: String, num: bool },
     Str(String),
@@ -108,7 +109,7 @@ fn emit_with(n: &N, parent: u32, side: u8, depth: usize, next: &mut u32, out: &m
     write_num(id, out);
     out.push(0x32);
     let (cls, low): (u16, u8) = match n {
-        N::Leaf { num: false, .. } => (C_LEAF, 0x24),
+        N::Leaf { num: false, .. } | N::Unsupported(_) => (C_LEAF, 0x24),
         N::Leaf { text, num: true } => (C_LEAF, if text.contains(['.', 'e', 'E']) { 0x34 } else { 0x36 }),
         N::Str(_) => (C_STRING, 0x24),
         N::Empty => (C_EMPTY, 0x02),
@@ -131,7 +132,7 @@ fn emit_with(n: &N, parent: u32, side: u8, depth: usize, next: &mut u32, out: &m
             out.extend(utf16(text));
             out.push(0);
         }
-        N::Str(text) => {
+        N::Str(text) | N::Unsupported(text) => {
             let len = text.chars().map(|c| c.len_utf16()).sum::<usize>();
             out.extend_from_slice(&[0, 0]);
             len_num(len + 1, out);
@@ -146,7 +147,7 @@ fn emit_with(n: &N, parent: u32, side: u8, depth: usize, next: &mut u32, out: &m
                 out.push(0);
             }
             for (i, k) in kids.iter().enumerate() {
-                emit(k, id, if i == 0 { 0x40 } else { 0x80 }, depth + 1, next, out);
+                emit(k, id, if i == 0 && kids.len() > 1 { 0x40 } else { 0x80 }, depth + 1, next, out);
             }
             if depth > 0 {
                 out.push(0);
@@ -220,7 +221,38 @@ fn expr_node(e: &Expr) -> N {
             N::Op(C_INDEX[0], vec![b, comma(idx.iter().map(expr_node).collect())])
         }
         Expr::MatCol(m, j) => N::Op(C_COLUMN, vec![operand(m, 9, false), expr_node(j)]),
-        other => N::Leaf { text: other.to_string(), num: false },
+        other => N::Unsupported(other.to_string()),
+    }
+}
+
+/// The component archive repeats this input four times with different node ids.
+pub(super) struct ComponentInput(N);
+
+impl ComponentInput {
+    pub(super) fn new(inputs: &[Expr]) -> Option<Self> {
+        let node = match inputs {
+            [] => N::Empty,
+            [e] => expr_node(e),
+            [_, _, _] => parens(comma(inputs.iter().map(expr_node).collect())),
+            _ => return None,
+        };
+        let mut count = 0;
+        let mut pending = vec![&node];
+        while let Some(n) = pending.pop() {
+            match n {
+                N::Unsupported(_) => return None,
+                N::Op(_, kids) => pending.extend(kids),
+                N::Leaf { text, .. } | N::Str(text) if text.encode_utf16().count() >= 0x3fff => return None,
+                _ => {}
+            }
+            count += 1;
+            if 4 * count + 30 >= 0x4000 { return None; }
+        }
+        Some(Self(node))
+    }
+
+    pub(super) fn write(&self, parent: u32, next: &mut u32, out: &mut Vec<u8>) {
+        emit(&self.0, parent, 0x80, 1, next, out);
     }
 }
 

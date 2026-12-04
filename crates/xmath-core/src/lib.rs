@@ -27,6 +27,7 @@ pub mod special;
 pub mod units;
 pub mod value;
 pub mod xmcd;
+mod xmcd_3d;
 pub mod xmcd_check;
 pub mod xmcd_export;
 pub mod xmcd_plot;

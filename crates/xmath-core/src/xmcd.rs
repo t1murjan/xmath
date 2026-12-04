@@ -312,6 +312,18 @@ fn xmath_comment(n: Node, name: &str) -> Option<String> {
 /// Whether a plot saved in xmath's comment still describes what Mathcad's own plot item says:
 /// an X-Y plot whose expressions or limits changed was edited in Mathcad, and the comment is stale.
 fn saved_plot_is_current(saved: &RegionKind, decoded: &RegionKind) -> bool {
+    if let (
+        RegionKind::Plot3d { kind, expr, width, height, view, mathcad_format, .. },
+        RegionKind::Plot3d { kind: dk, expr: de, width: dw, height: dh, mathcad_format: Some(raw), .. },
+    ) = (saved, decoded) {
+        // A Mathcad edit (including resizing or rotating) takes precedence over
+        // the old comment. Coordinates in the region XML are rounded to 0.001 pt.
+        let args = crate::xmcd_3d::inputs(*kind, expr, mathcad_format.is_some())
+            .filter(|args| crate::xmcd_plot_write::ComponentInput::new(args).is_some()).unwrap_or_default();
+        return kind == dk && (width - dw).abs() < 0.001 && (height - dh).abs() < 0.001
+            && Some(args) == crate::xmcd_3d::inputs(*dk, de, true)
+            && base64::engine::general_purpose::STANDARD.encode(crate::xmcd_3d::format(*kind, *view, *width, *height, mathcad_format.as_deref())) == *raw;
+    }
     let (
         RegionKind::Plot { x: sx, y: sy, xs: sxs, x_min: a0, x_max: a1, y_min: a2, y_max: a3, kind: sk, .. },
         RegionKind::Plot { x: dx, y: dy, xs: dxs, x_min: b0, x_max: b1, y_min: b2, y_max: b3, kind: dk, .. },
@@ -386,7 +398,9 @@ fn import_region(cx: &mut Cx, reg: Node) {
     let mut kind = convert_region(cx, reg, body, w, h, (raw_w, raw_h));
     // what xmath itself wrote next to the region wins, unless the region was edited since
     if let Some(saved) = xmath_comment(reg, "region").and_then(|j| serde_json::from_str::<RegionKind>(&j).ok()) {
-        if saved_plot_is_current(&saved, &kind) {
+        let native_3d = lname(body) == "component" && crate::xmcd_3d::is_plot(body);
+        if (!native_3d || matches!((&saved, &kind), (RegionKind::Plot3d { .. }, RegionKind::Plot3d { .. })))
+            && saved_plot_is_current(&saved, &kind) {
             kind = saved;
         }
     }
@@ -421,9 +435,34 @@ fn component_table(cx: &Cx, body: Node) -> Option<(String, crate::component::Tab
     Some((name, table))
 }
 
+fn component_plot3d(cx: &mut Cx, body: Node, bytes: &[u8], w: Option<f32>, h: Option<f32>) -> Option<RegionKind> {
+    let contents = crate::xmcd_3d::read_contents(bytes)?;
+    let (kind, view) = crate::xmcd_3d::appearance(&contents)?;
+    let nodes = kids(child(body, "inputs")?);
+    let root = match nodes.as_slice() { [n] => *n, _ => return None };
+    let inner = if lname(root) == "parens" { *kids(root).first()? } else { root };
+    let expr = match lname(inner) {
+        "placeholder" => String::new(),
+        "sequence" if kind == crate::plot3d::Plot3dKind::Scatter => {
+            let args = conv_all(cx, &kids(inner)).ok()?;
+            if args.len() != 3 { return None }
+            format!("({})", args.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))
+        }
+        "sequence" => return None,
+        _ => conv(cx, inner).ok()?.to_string(),
+    };
+    // Keep the original object intact if its native editor tree cannot be rewritten.
+    let args = crate::xmcd_3d::inputs(kind, &expr, true)?;
+    crate::xmcd_plot_write::ComponentInput::new(&args)?;
+    Some(RegionKind::Plot3d {
+        kind, expr, width: w.unwrap_or(340.0), height: h.unwrap_or(280.0), view, fmt: Default::default(),
+        mathcad_format: Some(base64::engine::general_purpose::STANDARD.encode(contents)),
+    })
+}
+
 fn image_kind(cx: &Cx, reg: Node, raw: (Option<f32>, Option<f32>)) -> Option<RegionKind> {
     let png = cx.picture(reg)?;
-    Some(RegionKind::Image { png_base64: png, width: raw.0.unwrap_or(200.0).max(4.0), height: raw.1.unwrap_or(120.0).max(4.0) })
+    Some(RegionKind::Image { mathcad_3d: None, png_base64: png, width: raw.0.unwrap_or(200.0).max(4.0), height: raw.1.unwrap_or(120.0).max(4.0) })
 }
 
 fn convert_region(cx: &mut Cx, reg: Node, body: Node, w: Option<f32>, h: Option<f32>, raw: (Option<f32>, Option<f32>)) -> RegionKind {
@@ -449,7 +488,25 @@ fn convert_region(cx: &mut Cx, reg: Node, body: Node, w: Option<f32>, h: Option<
         "reference" if reference_href(reg, body).is_some() => RegionKind::Reference { href: reference_href(reg, body).unwrap_or_default() },
         // `<png>`, `<jpeg>`: Mathcad's own picture regions; the image is the region's payload
         name @ ("picture" | "image" | "png" | "jpeg" | "jpg" | "gif" | "bmp" | "ole" | "component" | "reference") => {
-            if name == "component" {
+            if name == "component" && crate::xmcd_3d::is_plot(body) {
+                if let Some(bytes) = body.attribute("item-idref").and_then(|id| cx.item_bytes(id)) {
+                    if let Some(plot) = component_plot3d(cx, body, &bytes, w, h) {
+                        return plot;
+                    }
+                    let preview = cx.rendering(reg);
+                    let message = if preview.is_some() {
+                        "XMath показывает предпросмотр этого 3D-графика."
+                    } else {
+                        "XMath не может показать этот 3D-график. В листе нет сохранённого предпросмотра."
+                    };
+                    cx.warn(format!("{message} Исходный компонент сохраняется для редактирования в Mathcad."));
+                    return RegionKind::Image {
+                        png_base64: preview.unwrap_or_default(),
+                        width: raw.0.unwrap_or(340.0), height: raw.1.unwrap_or(280.0),
+                        mathcad_3d: Some(crate::xmcd_3d::preserve(body, &bytes)),
+                    };
+                }
+            } else if name == "component" {
                 if let Some((output, values)) = component_table(cx, body) {
                     cx.tables.push((output, values));
                 }

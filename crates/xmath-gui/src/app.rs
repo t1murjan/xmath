@@ -2456,7 +2456,7 @@ impl App {
                         region_rect = Rect::from_min_size(pos, size);
                         crate::print::paint_reference(&painter, pos, &galley, size);
                     }
-                    RegionKind::Image { png_base64, width, height } => {
+                    RegionKind::Image { png_base64, width, height, .. } => {
                         region_rect = Rect::from_min_size(pos, Vec2::new(width * z, height * z));
                         let tex = self.doc.images.texture(&ctx, id, png_base64);
                         crate::image::paint(&painter, region_rect, tex);
@@ -2610,7 +2610,7 @@ impl App {
                             }
                         }
                     }
-                    RegionKind::Plot3d { kind: k3, expr, width, height, view: v3, fmt: f3 } => {
+                    RegionKind::Plot3d { kind: k3, expr, width, height, view: v3, fmt: f3, .. } => {
                         let plot_rect = Rect::from_min_size(pos, Vec2::new((*width * z).max(80.0), (*height * z - fs * 2.0).max(60.0)));
                         let data = match self.doc.outputs.get(&id).map(|o| &o.output) {
                             Some(Output::Plot3d(d)) => d.clone(),

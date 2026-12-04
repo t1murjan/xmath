@@ -45,7 +45,7 @@ fn same_region(a: &Region, b: &Region) -> Result<(), String> {
                 return Err(format!("text {a:?} != {b:?}"));
             }
         }
-        (RegionKind::Image { png_base64: p1, width: w1, height: h1 }, RegionKind::Image { png_base64: p2, width: w2, height: h2 }) => {
+        (RegionKind::Image { png_base64: p1, width: w1, height: h1, .. }, RegionKind::Image { png_base64: p2, width: w2, height: h2, .. }) => {
             if p1 != p2 || !near(*w1, *w2) || !near(*h1, *h2) {
                 return Err("picture differs".into());
             }
@@ -240,6 +240,7 @@ fn every_plot_field_survives() {
             RegionKind::Plot3d {
                 kind,
                 expr: "M".into(),
+                mathcad_format: None,
                 width: 301.0,
                 height: 222.5,
                 view: View3d { azimuth: 77.0, elevation: -12.0, zoom: 1.5 },

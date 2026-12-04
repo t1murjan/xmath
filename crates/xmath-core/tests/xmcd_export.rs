@@ -147,7 +147,7 @@ fn text_picture_and_reference_roundtrip() {
     ws.regions.push(Region::new(2, 40.0, 100.0, RegionKind::Reference { href: "lib/other.xmcd".into() }));
     // a 1x1 PNG
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-    ws.regions.push(Region::new(3, 40.0, 150.0, RegionKind::Image { png_base64: png.into(), width: 50.0, height: 40.0 }));
+    ws.regions.push(Region::new(3, 40.0, 150.0, RegionKind::Image { mathcad_3d: None, png_base64: png.into(), width: 50.0, height: 40.0 }));
     ws.regions.push(Region::new(4, 40.0, 220.0, RegionKind::Plot {
         x: "t".into(),
         y: vec!["sin(t)".into()],
@@ -163,7 +163,8 @@ fn text_picture_and_reference_roundtrip() {
     }));
     ws.regions.push(Region::new(5, 40.0, 440.0, RegionKind::new_plot3d(xmath_core::Plot3dKind::Surface)));
     let ex = export_xmcd(&ws);
-    assert_eq!(ex.warnings.len(), 1, "{:?}", ex.warnings); // the 3D plot is a picture for Mathcad
+    assert!(ex.warnings.is_empty(), "{:?}", ex.warnings);
+    assert!(ex.xml.contains("<component "));
     let back = import_xmcd(&ex.xml).unwrap().worksheet;
     assert_eq!(back.format.precision, 5);
     assert!(back.page.landscape);

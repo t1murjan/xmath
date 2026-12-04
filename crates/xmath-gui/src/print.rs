@@ -222,7 +222,7 @@ impl Sheet {
                     let rect = Rect::from_min_size(pos, galley.size() + Vec2::splat(4.0));
                     items.push(Placed { rect, item: Item::Text { galley, fake_bold: style.bold && !has_bold && style.font == xmath_core::worksheet::TextFont::Sans } });
                 }
-                RegionKind::Image { png_base64, width, height } => {
+                RegionKind::Image { png_base64, width, height, .. } => {
                     let rect = Rect::from_min_size(pos, Vec2::new(width * zoom, height * zoom));
                     if let Some(bitmap) = decode_bitmap(png_base64) {
                         let image = egui::ColorImage::from_rgba_unmultiplied([bitmap.width as usize, bitmap.height as usize], &bitmap.rgba);
@@ -270,7 +270,7 @@ impl Sheet {
                         })),
                     });
                 }
-                RegionKind::Plot3d { kind, expr, width, height, view, fmt } => {
+                RegionKind::Plot3d { kind, expr, width, height, view, fmt, .. } => {
                     let data = match out.map(|o| &o.output) {
                         Some(Output::Plot3d(d)) => d.clone(),
                         _ => Plot3dData { kind: *kind, ..Default::default() },

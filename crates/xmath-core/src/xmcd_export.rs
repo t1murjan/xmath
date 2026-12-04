@@ -8,13 +8,12 @@
 //!
 //! X-Y plots are written as Mathcad's own plot item (expression tree, axis limits, trace
 //! colours and line types; see [`crate::xmcd_plot_write`]). Everything xmath knows about a plot
-//! that the item cannot hold, the polar and 3D plots, and the worksheet-wide xmath settings
+//! that the item cannot hold, the editable plot settings, and the worksheet-wide xmath settings
 //! (default plot format, number format, page) are also stored as `<!--xmath:… {json}-->`
 //! comments, which Mathcad ignores and [`crate::xmcd`] reads back, so that a worksheet
 //! saved by xmath and opened again in xmath is unchanged. [`ExportOptions`] carries the
-//! pictures of the plots as the program draws them (`<rendering>`); polar and 3D plots are
-//! written as pictures (or as a text note without one) because Mathcad's format for them
-//! is not known. Results of evaluations are written as `<result>` like Mathcad does.
+//! optional plot previews (`<rendering>`). 3D plots use the classic editable component from
+//! [`crate::xmcd_3d`]. Polar plots carry a picture or a text note. Evaluation results use `<result>`.
 
 use crate::ast::{BinOp, Expr, PStmt, Stmt, Target, UnOp};
 use crate::parser::parse_statement;
@@ -109,7 +108,7 @@ pub fn export_xmcd_with(ws: &Worksheet, opts: &ExportOptions) -> ExportResult {
     ExportResult { xml: out, warnings: x.warnings }
 }
 
-fn esc(s: &str) -> String {
+pub(super) fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -274,7 +273,21 @@ impl Exporter<'_> {
                     out.push_str(&tmp);
                 }
             }
-            RegionKind::Image { png_base64, width, height } => {
+            RegionKind::Image { png_base64, width, height, mathcad_3d } => {
+                if let Some(original) = mathcad_3d {
+                    if let Some((xml, payload)) = crate::xmcd_3d::restore(original, self.items.len() + 1) {
+                        self.add_gzip(&payload);
+                        self.region_open(r, *width, *height, out);
+                        let _ = writeln!(out, "\t\t\t{xml}");
+                        if !png_base64.is_empty() {
+                            self.items.push((png_base64.clone(), false));
+                            let _ = writeln!(out, "\t\t\t<rendering item-idref=\"{}\"/>", self.items.len());
+                        }
+                        out.push_str("\t\t</region>\n");
+                        return;
+                    }
+                    self.warnings.push(format!("Область {}: исходные данные 3D-графика повреждены, сохранён предпросмотр.", r.id));
+                }
                 let id = self.items.len() + 1;
                 self.items.push((png_base64.clone(), false));
                 let kind = if png_base64.starts_with("/9j/") { "jpeg" } else { "png" };
@@ -286,8 +299,45 @@ impl Exporter<'_> {
                     pt(*height)
                 );
             }
-            RegionKind::Plot3d { kind, width, height, .. } => {
-                self.picture_plot(r, kind.title(), *width, *height, out);
+            RegionKind::Plot3d { kind, expr, width, height, view, mathcad_format, .. } => {
+                let args = crate::xmcd_3d::inputs(*kind, expr, mathcad_format.is_some());
+                let contents = crate::xmcd_3d::format(*kind, *view, *width, *height, mathcad_format.as_deref());
+                let native = args.and_then(|args| {
+                    let tree = crate::xmcd_plot_write::ComponentInput::new(&args)?;
+                    let mut input = String::new();
+                    match args.len() {
+                        0 => input.push_str("\t\t\t\t\t<ml:placeholder/>\n"),
+                        1 => self.expr(&args[0], &mut input, 5).ok()?,
+                        _ => {
+                            input.push_str("\t\t\t\t\t<ml:parens>\n");
+                            self.args(&args, &mut input, 6).ok()?;
+                            input.push_str("\t\t\t\t\t</ml:parens>\n");
+                        }
+                    }
+                    let blob = crate::xmcd_3d::encode(r, *width, *height, &tree, &contents)?;
+                    Some((input, blob))
+                });
+                // Keep even an unfinished or unsupported formula editable in
+                // XMath. Mathcad receives a native graph with an empty input.
+                let native = native.or_else(|| {
+                    let empty = crate::xmcd_plot_write::ComponentInput::new(&[])?;
+                    let blob = crate::xmcd_3d::encode(r, *width, *height, &empty, &contents)?;
+                    self.warnings.push(format!("Область {}: Mathcad получит 3D-график с пустым полем данных. XMath сохранит исходное выражение «{expr}». Для пересчёта в Mathcad укажите имя матрицы или функции.", r.id));
+                    Some(("\t\t\t\t\t<ml:placeholder/>\n".to_string(), blob))
+                });
+                if let Some((input, blob)) = native {
+                    let item = self.add_gzip(&blob);
+                    let clsid = crate::xmcd_3d::CLSID;
+                    self.region_open(r, *width, *height, out);
+                    let _ = writeln!(out, "\t\t\t<component hide-arguments=\"false\" clsid-buddy=\"{clsid}\" item-idref=\"{item}\" disable-calc=\"false\">\n\t\t\t\t<inputs>\n{input}\t\t\t\t</inputs>\n\t\t\t\t<outputs/>\n\t\t\t</component>");
+                    if let Some(id) = self.add_rendering(r.id) {
+                        let _ = writeln!(out, "\t\t\t<rendering item-idref=\"{id}\"/>");
+                    }
+                    out.push_str(&xmath_comment("region", &serde_json::to_string(&r.kind).unwrap_or_default()));
+                    out.push_str("\t\t</region>\n");
+                } else {
+                    self.picture_plot(r, kind.title(), *width, *height, out);
+                }
             }
             RegionKind::Plot { kind: PlotKind::Polar, width, height, .. } => {
                 self.picture_plot(r, "Полярный график", *width, *height, out);

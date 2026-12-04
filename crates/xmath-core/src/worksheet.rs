@@ -229,6 +229,9 @@ pub enum RegionKind {
         view: View3d,
         #[serde(default, skip_serializing_if = "Plot3dFormat::is_default")]
         fmt: Plot3dFormat,
+        /// Original single-trace Mathcad formatting (base64 OLE Contents stream).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mathcad_format: Option<String>,
     },
     /// Reference to another worksheet (Mathcad: Insert → Reference): that worksheet is
     /// evaluated first and its definitions are visible below this region. `href` is a path
@@ -239,10 +242,19 @@ pub enum RegionKind {
     Image {
         /// Base64 of a PNG (or JPEG) file.
         png_base64: String,
+        /// Mathcad component kept intact when its traces cannot be edited in XMath.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mathcad_3d: Option<Stored3dComponent>,
         /// Size in worksheet pixels.
         width: f32,
         height: f32,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stored3dComponent {
+    pub xml: String,
+    pub payload: String,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -616,7 +628,7 @@ impl RegionKind {
     }
 
     pub fn new_plot3d(kind: Plot3dKind) -> RegionKind {
-        RegionKind::Plot3d { kind, expr: String::new(), width: 340.0, height: 280.0, view: View3d::default(), fmt: Plot3dFormat::default() }
+        RegionKind::Plot3d { kind, expr: String::new(), width: 340.0, height: 280.0, view: View3d::default(), fmt: Plot3dFormat::default(), mathcad_format: None }
     }
 
     pub fn new_text(text: impl Into<String>) -> RegionKind {
@@ -918,7 +930,7 @@ impl Worksheet {
                 (RegionKind::Math { .. }, Some(Ok(stmt))) => {
                     self.eval_in_block(ev, stmt, region.id, &mut block, &mut out, snapshots.then_some(&mut value))
                 }
-                (RegionKind::Plot3d { kind, expr, .. }, _) => Output::Plot3d(plot3d(ev, *kind, expr)),
+                (RegionKind::Plot3d { kind, expr, mathcad_format, .. }, _) => Output::Plot3d(plot3d(ev, *kind, expr, mathcad_format.is_some())),
                 (RegionKind::Plot { x, y, xs, x_min, x_max, y_min, y_max, kind, .. }, _) => {
                     let polar = *kind == PlotKind::Polar;
                     let mut d = if xs.len() == y.len() && xs.iter().any(|v| v != &xs[0]) {
@@ -1337,12 +1349,21 @@ const QUICKPLOT_3D: (f64, f64, usize) = (-5.0, 5.0, 25);
 /// the index grid), a function of two variables or an expression with up to two
 /// undefined variables (QuickPlot over -5..5), and for scatter plots `X, Y, Z`
 /// vectors or an n x 3 matrix.
-fn plot3d(ev: &Evaluator, kind: Plot3dKind, src: &str) -> Plot3dData {
+fn plot3d(ev: &Evaluator, kind: Plot3dKind, src: &str, mathcad_grid: bool) -> Plot3dData {
     let mut d = Plot3dData { kind, label: src.trim().to_string(), ..Default::default() };
     if src.trim().is_empty() {
         return d;
     }
-    match plot3d_inner(ev, kind, src.trim(), &mut d) {
+    let grid_scatter = kind == Plot3dKind::Scatter && mathcad_grid && split_top_commas(src).len() == 1;
+    let grid_kind = if grid_scatter { Plot3dKind::Surface } else { kind };
+    match plot3d_inner(ev, grid_kind, src.trim(), &mut d) {
+        Ok(()) if grid_scatter => {
+            for (i, &x) in d.xs.iter().enumerate() {
+                for (j, &y) in d.ys.iter().enumerate() {
+                    d.pts.push([x, y, d.at(i, j)]);
+                }
+            }
+        }
         Ok(()) => {}
         Err(e) => d.error = Some(e),
     }
