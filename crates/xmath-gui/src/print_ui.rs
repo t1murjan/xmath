@@ -111,6 +111,7 @@ impl App {
             self.show_file_error("Не удалось подготовить печать", &file, &error, true);
             return;
         }
+        #[cfg(not(windows))]
         use std::process::Command;
         #[cfg(target_os = "linux")]
         {
@@ -133,9 +134,9 @@ impl App {
             }
         }
         #[cfg(target_os = "macos")]
-        let viewer = Command::new("open").arg(&file).spawn();
+        let viewer = Command::new("open").arg(&file).spawn().map(|_| ());
         #[cfg(windows)]
-        let viewer = Command::new("cmd").args(["/C", "start", ""]).arg(&file).spawn();
+        let viewer = open_pdf_on_windows(&file);
         #[cfg(any(target_os = "macos", windows))]
         match viewer {
             Ok(_) => self.doc.status = "PDF открыт в программе просмотра. Распечатайте его оттуда.".into(),
@@ -396,5 +397,22 @@ impl App {
         if let Some(a) = act {
             self.pending.push(a);
         }
+    }
+}
+
+#[cfg(windows)]
+fn open_pdf_on_windows(path: &Path) -> std::io::Result<()> {
+    use std::{os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // The UTF-16 path is NUL-terminated and lives for the duration of the call.
+    let result = unsafe {
+        ShellExecuteW(ptr::null_mut(), ptr::null(), path.as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL)
+    };
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("ShellExecuteW: {}", result as isize)))
     }
 }

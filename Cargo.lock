@@ -4027,6 +4027,7 @@ dependencies = [
  "subsetter",
  "tiny-skia",
  "ttf-parser",
+ "windows-sys 0.61.2",
  "xmath-core",
 ]
 

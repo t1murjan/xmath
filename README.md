@@ -54,7 +54,13 @@
 
 ## Установка
 
-Одна команда (нужны `git`, `curl` и компилятор C; Rust будет предложено установить автоматически):
+**Windows 10/11, 64-разрядная версия (x86-64).** Скачайте `xmath.exe` из
+[последнего релиза на GitHub](https://github.com/t1murjan/xmath/releases/latest) и запустите
+двойным щелчком. Установка Rust не требуется. В архиве для Windows также есть
+`xmath-cli.exe` для командной строки и `xmath-mcp.exe` для подключения к ИИ-ассистентам.
+Работа MCP с открытым окном доступна в Linux и macOS. В Windows MCP работает с файлами листов.
+
+**Linux и macOS.** Одна команда (нужны `git`, `curl` и компилятор C; Rust будет предложено установить автоматически):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/t1murjan/xmath/main/install.sh | bash

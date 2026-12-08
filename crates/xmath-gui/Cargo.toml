@@ -19,7 +19,7 @@ required-features = ["gui"]
 default = ["gui"]
 # The window application (eframe, native file dialogs). Without it the crate only provides the
 # typesetting and PDF export used by the command line tool and the MCP server.
-gui = ["dep:eframe", "dep:rfd"]
+gui = ["dep:eframe", "dep:rfd", "dep:windows-sys"]
 
 [dependencies]
 xmath-core.workspace = true
@@ -34,3 +34,6 @@ ttf-parser = "0.25"
 subsetter = "0.2"
 flate2 = "1"
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
