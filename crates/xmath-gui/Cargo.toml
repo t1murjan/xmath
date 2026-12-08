@@ -19,11 +19,10 @@ required-features = ["gui"]
 default = ["gui"]
 # The window application (eframe, native file dialogs). Without it the crate only provides the
 # typesetting and PDF export used by the command line tool and the MCP server.
-gui = ["dep:eframe", "dep:rfd", "dep:windows-sys"]
+gui = ["dep:eframe", "dep:rfd", "dep:wgpu", "dep:windows-sys"]
 
 [dependencies]
 xmath-core.workspace = true
-eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence"], optional = true }
 egui = "0.31"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"], optional = true }
 serde_json.workspace = true
@@ -35,5 +34,11 @@ subsetter = "0.2"
 flate2 = "1"
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence"], optional = true }
+
 [target.'cfg(windows)'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "wgpu", "persistence"], optional = true }
+# Enable Direct3D 12 (including Windows' software adapter) for the eframe renderer.
+wgpu = { version = "24", default-features = false, features = ["dx12"], optional = true }
 windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
